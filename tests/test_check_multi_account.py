@@ -81,9 +81,9 @@ def test_check_alive_for_different_instances(mock_requests_get, mock_proxy_data)
         assert result is True, f"check_alive for {proxy['ip']} from {proxy['provider']}/{proxy['instance']} should return True"
         
         # Verify correct proxy was used in the request
-        expected_proxy = {'http': f'http://{proxy["ip"]}:8899'}
+        expected_proxy = {'http': f'https://{proxy["ip"]}:8899', 'https': f'https://{proxy["ip"]}:8899'}
         mock_requests_get.assert_called_with(
-            "http://ipecho.net/plain", 
+            "https://ipecho.net/plain", 
             proxies=expected_proxy, 
             timeout=10
         )

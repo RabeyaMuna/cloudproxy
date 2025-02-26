@@ -7,30 +7,42 @@ from cloudproxy.providers.config import set_auth
 
 # Create a mock user data script that represents the content of user_data.sh
 MOCK_USER_DATA = """#!/bin/bash
-# Install Tinyproxy
+# Install Squid with SSL
 sudo apt-get update
-sudo apt-get install -y tinyproxy ufw
+sudo apt-get install -y squid ssl-cert
 
-# Configure Tinyproxy
-sudo mv /etc/tinyproxy/tinyproxy.conf /etc/tinyproxy/tinyproxy.conf.bak
-sudo bash -c "cat > /etc/tinyproxy/tinyproxy.conf" << 'EOL'
-User nobody
-Group nogroup
-Port 8899
-Timeout 600
-DefaultErrorFile "/usr/share/tinyproxy/default.html"
-StatHost "127.0.0.1"
-StatFile "/usr/share/tinyproxy/stats.html"
-LogFile "/var/log/tinyproxy/tinyproxy.log"
-LogLevel Info
-PidFile "/run/tinyproxy/tinyproxy.pid"
-MaxClients 100
-Allow 127.0.0.1
+# Create self-signed certificate
+sudo mkdir -p /etc/squid/ssl
+cd /etc/squid/ssl
+sudo openssl req -new -newkey rsa:2048 -days 365 -nodes -x509 -keyout squid.pem -out squid.pem \
+    -subj "/C=US/ST=State/L=City/O=Organization/CN=cloudproxy"
+sudo chmod 400 squid.pem
 
-BasicAuth PROXY_USERNAME PROXY_PASSWORD
+# Configure squid
+sudo cat > /etc/squid/squid.conf << 'EOL'
+# Basic settings
+http_port 8899 ssl-bump cert=/etc/squid/ssl/squid.pem generate-host-certificates=on dynamic_cert_mem_cache_size=4MB
 
-ConnectPort 443
-ConnectPort 563
+# Access controls
+acl SSL_ports port 443
+acl Safe_ports port 80          # http
+acl Safe_ports port 443         # https
+
+# Authentication
+auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwd
+auth_param basic realm Proxy
+acl authenticated proxy_auth REQUIRED
+http_access allow authenticated
+
+# Allow localhost
+http_access allow localhost
+
+# SSL Bump rules
+ssl_bump bump all
+
+# Create password file
+sudo touch /etc/squid/passwd
+sudo htpasswd -b -c /etc/squid/passwd PROXY_USERNAME PROXY_PASSWORD
 EOL
 
 # Configure firewall

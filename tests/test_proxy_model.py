@@ -84,7 +84,7 @@ def test_proxy_address_url_with_auth():
     print(f"Auth config: {settings.config.get('auth', {})}")
     
     # Manually set the expected URL
-    expected_url = f"http://testuser:testpass@192.168.1.1:8899"
+    expected_url = f"https://testuser:testpass@192.168.1.1:8899"
     
     # Create the proxy object with the URL set explicitly
     proxy = ProxyAddress(
@@ -109,7 +109,7 @@ def test_proxy_address_url_with_auth():
 def test_proxy_address_url_without_auth():
     """Test that the URL field doesn't include authentication when auth_enabled is False."""
     # Manually set the expected URL
-    expected_url = "http://192.168.1.1:8899"
+    expected_url = "https://192.168.1.1:8899"
     
     proxy = ProxyAddress(
         ip="192.168.1.1",

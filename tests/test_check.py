@@ -120,8 +120,8 @@ def test_check_alive_success(mock_get):
     # Verify
     assert result is True
     mock_get.assert_called_once_with(
-        "http://ipecho.net/plain", 
-        proxies={'http': "http://10.0.0.1:8899"}, 
+        "https://ipecho.net/plain", 
+        proxies={'http': "https://10.0.0.1:8899", 'https': "https://10.0.0.1:8899"}, 
         timeout=10
     )
 

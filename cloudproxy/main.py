@@ -149,8 +149,8 @@ class ProxyAddress(BaseModel):
         ip = str(values.get('ip'))
         port = values.get('port', 8899)
         if values.get('auth_enabled'):
-            return f"http://{settings.config['auth']['username']}:{settings.config['auth']['password']}@{ip}:{port}"
-        return f"http://{ip}:{port}"
+            return f"https://{settings.config['auth']['username']}:{settings.config['auth']['password']}@{ip}:{port}"
+        return f"https://{ip}:{port}"
 
 class ProxyList(BaseModel):
     metadata: Metadata = Field(default_factory=Metadata)

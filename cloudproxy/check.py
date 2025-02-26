@@ -27,8 +27,8 @@ def requests_retry_session(
 def fetch_ip(ip_address):
     if settings.config["no_auth"]:
         proxies = {
-            "http": "http://" + ip_address + ":8899",
-            "https": "http://" + ip_address + ":8899",
+            "http": "https://" + ip_address + ":8899",
+            "https": "https://" + ip_address + ":8899",
         }
     else:
         auth = (
@@ -36,8 +36,8 @@ def fetch_ip(ip_address):
         )
 
         proxies = {
-            "http": "http://" + auth + "@" + ip_address + ":8899",
-            "https": "http://" + auth + "@" + ip_address + ":8899",
+            "http": "https://" + auth + "@" + ip_address + ":8899",
+            "https": "https://" + auth + "@" + ip_address + ":8899",
         }
     
     s = requests.Session()
@@ -51,7 +51,7 @@ def fetch_ip(ip_address):
 
 def check_alive(ip_address):
     try:
-        result = requests.get("http://ipecho.net/plain", proxies={'http': "http://" + ip_address + ":8899"}, timeout=10)
+        result = requests.get("https://ipecho.net/plain", proxies={'http': "https://" + ip_address + ":8899", 'https': "https://" + ip_address + ":8899"}, timeout=10)
         if result.status_code in (200, 407):
             return True
         else:
