@@ -1,4 +1,4 @@
-name: CI/CD
+name: CloudProxy CI/CD Pipeline
 
 on:
   push:
@@ -9,41 +9,116 @@ on:
       - 'docs/**'
 
 jobs:
-  test-and-release:
+  backend-test:
+    name: 🐍 Backend Test Suite
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
-    
     steps:
-      - name: Checkout code
+      - name: 📥 Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Set up Python 3.11
+      - name: 🐍 Set up Python 3.11
         uses: actions/setup-python@v4
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
+      - name: 📚 Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-mock
+          pip install pytest pytest-mock pytest-cov
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
-      - name: Test with pytest
+      - name: 🧪 Run pytest
         run: |
-          pytest
+          pytest --cov=. --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
-      - name: Get latest tag
+      - name: Upload test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/test-results-action@v1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: backend
+
+  frontend-test:
+    name: 🎨 Frontend Test Suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./cloudproxy-ui
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+      
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: cloudproxy-ui/package-lock.json
+      
+      - name: 📦 Cache Cypress binary
+        uses: actions/cache@v3
+        with:
+          path: ~/.cache/Cypress
+          key: cypress-${{ runner.os }}-${{ hashFiles('cloudproxy-ui/package-lock.json') }}
+      
+      - name: 📦 Install dependencies
+        run: npm ci
+      
+      - name: 🔍 Run linting
+        run: npm run lint
+        continue-on-error: true
+      
+      - name: 🧪 Run unit tests with coverage
+        run: npm run test:coverage
+      
+      - name: 🏗️ Build production bundle
+        run: npm run build
+      
+      - name: 🌐 Start dev server for E2E tests
+        run: |
+          npm run serve &
+          npx wait-on http://localhost:8080 --timeout 30000
+      
+      - name: 🎭 Run E2E tests
+        run: npm run test:e2e
+      
+      - name: 📸 Upload E2E test artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cypress-screenshots
+          path: cloudproxy-ui/cypress/screenshots
+      
+      - name: 📊 Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          directory: ./cloudproxy-ui/coverage
+          flags: frontend
+
+  prepare-release:
+    name: 🏷️ Prepare Release
+    needs: [backend-test, frontend-test]
+    runs-on: ubuntu-latest
+    outputs:
+      new_version: ${{ steps.set_outputs.outputs.new_version }}
+    permissions:
+      contents: write
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🔍 Get latest tag
         id: get_latest_tag
         run: |
-          latest_tag=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          git fetch --tags
+          latest_tag=$(git tag -l --sort=-v:refname "v*" | head -n 1 || echo "v0.0.0")
           echo "Latest tag: $latest_tag"
           echo "LATEST_TAG=$latest_tag" >> "$GITHUB_ENV"
 
-      - name: Bump version
+      - name: 🔢 Calculate new version
         id: bump_version
         run: |
           latest_version=${LATEST_TAG#v}
@@ -52,14 +127,30 @@ jobs:
           echo "NEW_VERSION=$new_version" >> "$GITHUB_ENV"
           echo "New version will be: $new_version"
 
-      - name: Create Release
+      - name: ✅ Verify version uniqueness
+        id: check_tag
+        run: |
+          if git tag -l | grep -q "^${{ env.NEW_VERSION }}$"; then
+            echo "Warning: Tag ${{ env.NEW_VERSION }} already exists"
+            # Increment patch version again if tag exists
+            latest_version=${NEW_VERSION#v}
+            IFS='.' read -r major minor patch <<< "$latest_version"
+            new_version="v$major.$minor.$((patch + 1))"
+            echo "Using incremented version: $new_version"
+            echo "NEW_VERSION=$new_version" >> "$GITHUB_ENV"
+          fi
+      
+      - name: 📤 Export version for other jobs
+        id: set_outputs
+        run: |
+          echo "new_version=${{ env.NEW_VERSION }}" >> "$GITHUB_OUTPUT"
+
+      - name: 🚀 Create GitHub Release
         id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: softprops/action-gh-release@v1
         with:
           tag_name: ${{ env.NEW_VERSION }}
-          release_name: Release ${{ env.NEW_VERSION }}
+          name: Release ${{ env.NEW_VERSION }}
           body: |
             Automated release for changes in main branch
             
@@ -68,20 +159,132 @@ jobs:
           draft: false
           prerelease: false
 
-      - name: Set up Docker Buildx
+  build-docker:
+    name: 🐳 Build Docker Image
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - linux/amd64
+          - linux/arm64
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+
+      - name: 🔧 Prepare platform name
+        run: |
+          platform=${{ matrix.platform }}
+          echo "PLATFORM_PAIR=${platform////-}" >> $GITHUB_ENV
+
+      - name: 🛠️ Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: 🏗️ Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to Docker Hub
+      - name: 🔑 Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push Docker image
+      - name: 🚢 Build and push by digest
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
-          push: true
-          tags: |
-            laffin/cloudproxy:latest
-            laffin/cloudproxy:${{ env.NEW_VERSION }}
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare-release.outputs.new_version }}
+          outputs: type=image,name=laffin/cloudproxy,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=buildkit-${{ env.PLATFORM_PAIR }}
+          cache-to: type=gha,mode=max,scope=buildkit-${{ env.PLATFORM_PAIR }}
+
+      - name: 📤 Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: 📦 Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ env.PLATFORM_PAIR }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-docker:
+    name: 🚀 Create and Push Docker Manifest
+    needs: [prepare-release, build-docker]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: 📥 Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: 🏗️ Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 🔑 Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 🏷️ Create manifest list and push
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< '{"tags":["laffin/cloudproxy:latest","laffin/cloudproxy:${{ needs.prepare-release.outputs.new_version }}"]}') \
+            $(printf 'laffin/cloudproxy@sha256:%s ' *)
+
+      - name: 🔍 Inspect image
+        run: |
+          docker buildx imagetools inspect laffin/cloudproxy:latest
+          docker buildx imagetools inspect laffin/cloudproxy:${{ needs.prepare-release.outputs.new_version }}
+
+  publish-pypi:
+    name: 📦 Publish PyPI Package
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 📝 Update version in pyproject.toml
+        run: |
+          # Strip the 'v' prefix from the version
+          VERSION=${{ needs.prepare-release.outputs.new_version }}
+          VERSION=${VERSION#v}
+          # Use sed to update the version in pyproject.toml to match the release
+          sed -i "s/version = \"[0-9]*\.[0-9]*\.[0-9]*\"/version = \"$VERSION\"/" pyproject.toml
+          cat pyproject.toml | grep version
+
+      - name: 📚 Install PyPI publishing dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install build twine
+
+      - name: 📤 Build and publish to PyPI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          python -m build
+          twine check dist/*
+          twine upload dist/*
